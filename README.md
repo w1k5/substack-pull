@@ -409,6 +409,15 @@ pull is separate from the state of the local Notes archive, which
 `published_notes_status` reports. Post and public Note searches can include
 locally preserved copies no longer present remotely.
 
+For an author's public writing, start with `pull_public_profile(profile="@handle")`.
+It pulls authored Notes, discovers publications from the profile and public post feed,
+and checks each discovered archive for posts with the author's byline.
+If discovery needs a hint, retry with `seed_post_url` set to a Substack app post
+link such as `https://substack.com/home/post/p-123456789`. The job result reports
+what was checked. An unresolved publication is reported as incomplete discovery,
+with an unknown post count. Use `list_public_profile_items` for more results and
+`read_public_profile_item` for full Markdown.
+
 See [`mcp.json`](mcp.json) for the stdio launch configuration.
 
 ## Use as Codex skills

@@ -20,10 +20,10 @@ def post_id_from(reference: str) -> str:
     if parsed.scheme != "https" or (parsed.hostname or "").lower() not in {
         "substack.com", "www.substack.com"
     } or parsed.username or parsed.password or parsed.port:
-        raise ValueError("Use a numeric post ID or an HTTPS substack.com /note/p-ID URL.")
-    match = re.fullmatch(r"/(?:@[^/]+/)?note/p-([0-9]+)/?", parsed.path)
+        raise ValueError("Use a numeric post ID or an HTTPS substack.com /note/p-ID or /home/post/p-ID URL.")
+    match = re.fullmatch(r"/(?:(?:@[^/]+/)?note|home/post)/p-([0-9]+)/?", parsed.path)
     if not match:
-        raise ValueError("Use a numeric post ID or an HTTPS substack.com /note/p-ID URL.")
+        raise ValueError("Use a numeric post ID or an HTTPS substack.com /note/p-ID or /home/post/p-ID URL.")
     return match.group(1)
 
 
@@ -31,7 +31,8 @@ def _numeric(value: Any) -> str:
     return str(value) if str(value).isascii() and str(value).isdecimal() else ""
 
 
-def _metadata(api: ApiClient, post_id: str) -> dict[str, Any]:
+def read_post_metadata(api: ApiClient, reference: str) -> dict[str, Any]:
+    post_id = post_id_from(reference)
     payload = api.get_json(f"/api/v1/posts/by-id/{post_id}?as-feed-item=1")
     if not isinstance(payload, dict):
         raise PullError("Substack returned an unexpected post metadata shape.")
@@ -51,6 +52,7 @@ def _metadata(api: ApiClient, post_id: str) -> dict[str, Any]:
         "canonical_url": post.get("canonical_url"),
         "published_at": post.get("post_date"),
         "publication_name": publication.get("name"),
+        "bylines": post.get("publishedBylines") or [],
     }
 
 
@@ -100,7 +102,8 @@ def _comments(branch: dict[str, Any], post_id: str) -> list[dict[str, Any]]:
 def pull_conversation(reference: str, directory: Path, *, api: ApiClient | None = None) -> dict:
     post_id = post_id_from(reference)
     api = api or ApiClient()
-    post = _metadata(api, post_id)
+    post = read_post_metadata(api, post_id)
+    post.pop("bylines")
     cursor = None
     seen_cursors: set[str] = set()
     rows: dict[str, dict] = {}

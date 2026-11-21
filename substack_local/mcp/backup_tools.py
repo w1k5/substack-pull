@@ -40,7 +40,7 @@ def pull_public_posts(publication_url: str, refresh_published: bool = False) -> 
 
 @mcp.tool(annotations=LOCAL_READ)
 def public_pull_status(job_id: str) -> dict:
-    """Check a public post or Note pull by job ID. If running, check again in about 10 seconds. Terminal states are completed, partially_completed, and failed."""
+    """Check a public profile, publication, or Notes pull by job ID. If running, check again in about 10 seconds. Terminal states are completed, partially_completed, and failed."""
     return public_pull_jobs.status(job_id)
 
 
@@ -61,7 +61,7 @@ def read_post_copy(post_id: str, publication_url: str | None = None,
 
 @mcp.tool(annotations=LOCAL_WRITE)
 def pull_post_conversation(post: str) -> dict:
-    """Back up visible Note replies on a Substack post by numeric ID or /note/p-ID URL, using the saved account session."""
+    """Back up visible Note replies on a Substack post by numeric ID, /note/p-ID URL, or /home/post/p-ID URL, using the saved account session."""
     return workflows.pull_post_conversation(post)
 
 

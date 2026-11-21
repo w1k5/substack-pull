@@ -195,6 +195,11 @@ def parse_preloads(html: str) -> dict[str, Any]:
     return value
 
 def resolve_profile(api: ApiClient, reference: str) -> dict[str, Any]:
+    profile, _ = resolve_profile_page(api, reference)
+    return profile
+
+
+def resolve_profile_page(api: ApiClient, reference: str) -> tuple[dict[str, Any], dict[str, Any]]:
     handle = normalize_handle(reference)
     html = api.get_text(f"/@{urllib.parse.quote(handle, safe='')}")
     preload = parse_preloads(html)
@@ -208,4 +213,4 @@ def resolve_profile(api: ApiClient, reference: str) -> dict[str, Any]:
         "name": str(raw.get("name") or resolved_handle),
         "bio": raw.get("bio"),
         "url": profile_url(resolved_handle),
-    }
+    }, preload
