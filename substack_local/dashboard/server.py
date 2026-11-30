@@ -170,6 +170,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     parsed.path.removeprefix("/api/note/"), refresh=refresh
                 ))
                 return
+            reader_route = re.fullmatch(r"/api/post/([0-9]+)/(likers|subscribers)", parsed.path)
+            if reader_route:
+                post_id, kind = reader_route.groups()
+                params = parse_qs(parsed.query)
+                limit = int(params.get("limit", ["25"])[0])
+                offset = int(params.get("offset", ["0"])[0])
+                if kind == "likers":
+                    self.send_json(self.service.post_likers(post_id, limit=limit, offset=offset))
+                else:
+                    subscription = params.get("subscription", ["free"])[0]
+                    self.send_json(self.service.post_subscribers(
+                        post_id, subscription=subscription, limit=limit, offset=offset,
+                    ))
+                return
             if parsed.path.startswith("/api/post/"):
                 refresh = parse_qs(parsed.query).get("refresh", ["0"])[0] == "1"
                 self.send_json(self.service.post(

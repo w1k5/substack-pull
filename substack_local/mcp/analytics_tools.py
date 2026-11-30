@@ -94,6 +94,20 @@ def post_performance(post_id: str, refresh: bool = False) -> dict:
 
 
 @mcp.tool(annotations=READ_ONLY)
+def post_likers(post_id: str, limit: int = 25, offset: int = 0) -> dict:
+    """List readers who liked a published post. Follow next_offset for more available readers."""
+    return service().post_likers(post_id, limit=limit, offset=offset)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def post_subscribers(
+    post_id: str, subscription: str = "free", limit: int = 25, offset: int = 0,
+) -> dict:
+    """List free or paid readers Substack attributes to your post. Returns names and available IDs or handles."""
+    return service().post_subscribers(post_id, subscription=subscription, limit=limit, offset=offset)
+
+
+@mcp.tool(annotations=READ_ONLY)
 def note_performance(note_id: str, include_series: bool = False, refresh: bool = False) -> dict:
     """Get a published Note's reach, surfaces, audience, and interactions. Refresh bypasses the one-hour local cache."""
     data = service().note(note_id.removeprefix("c-"), refresh=refresh)

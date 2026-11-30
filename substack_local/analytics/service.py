@@ -21,6 +21,7 @@ from .note_comparison import note_comparison_metrics, summarize_note_cohort
 from .note_shares import post_note_shares, public_note_preview, public_note_text
 from .post import fetch_post, fetch_post_week, first_week_summary
 from .post_comparison import summarize_post_portfolio
+from .post_readers import fetch_post_likers, fetch_post_subscribers
 from .publication import fetch_dashboard, fetch_posts, fetch_recent_notes
 
 ALLOWED_DAYS = {7, 14, 30, 90, 180, 365}
@@ -52,6 +53,11 @@ def numeric_id(value: str, kind: str) -> str:
     if not value.isascii() or not value.isdecimal():
         raise ValueError(f"Invalid {kind} ID")
     return value
+
+
+def _validate_reader_page(limit: int, offset: int) -> None:
+    if not 1 <= limit <= 100 or offset < 0:
+        raise ValueError("Choose a limit from 1 to 100 and a non-negative offset.")
 
 
 class AnalyticsService:
@@ -146,6 +152,20 @@ class AnalyticsService:
             else:
                 _remember(self.cache, days, value, PUBLICATION_TTL_SECONDS)
             return value
+
+    def post_likers(self, post_id: str, *, limit: int = 25, offset: int = 0) -> dict:
+        _validate_reader_page(limit, offset)
+        return fetch_post_likers(self.api, numeric_id(post_id, "post"), limit, offset)
+
+    def post_subscribers(
+        self, post_id: str, *, subscription: str = "free", limit: int = 25, offset: int = 0,
+    ) -> dict:
+        _validate_reader_page(limit, offset)
+        if subscription not in {"free", "paid"}:
+            raise ValueError("Choose free or paid subscriptions.")
+        return fetch_post_subscribers(
+            self.api, numeric_id(post_id, "post"), subscription, limit, offset,
+        )
 
     def post(self, post_id: str, *, refresh: bool = False) -> dict:
         post_id = numeric_id(post_id, "post")

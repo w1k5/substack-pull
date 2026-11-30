@@ -2,8 +2,8 @@
 """Assemble the local Substack analytics and backup MCP tools."""
 
 from .analytics_tools import (
-    compare_notes, list_posts, note_performance, post_performance,
-    post_portfolio, publication_sources, publication_summary,
+    compare_notes, list_posts, note_performance, post_likers, post_performance,
+    post_portfolio, post_subscribers, publication_sources, publication_summary,
     publication_timeline, saved_analytics, service,
 )
 from .backup_tools import (
