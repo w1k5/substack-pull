@@ -40,3 +40,15 @@ def preview_note_schedule(note_id: str, at: str) -> dict:
 def schedule_note(note_id: str, at: str) -> dict:
     """After approval of the exact Note and time, schedule or reschedule it and verify the result."""
     return private_notes().schedule_note(note_id, at, apply=True, config_path=NOTE_CONFIG)
+
+
+@mcp.tool(annotations=READ_ONLY)
+def preview_note_schedules(items: list[dict[str, str]]) -> dict:
+    """Fetch and preview 1–100 proposed Note schedules in one read."""
+    return private_notes().schedule_notes(items, config_path=NOTE_CONFIG)
+
+
+@mcp.tool(annotations=REMOTE_WRITE)
+def schedule_notes(items: list[dict[str, str]]) -> dict:
+    """After approval of the exact batch, schedule Notes and verify all results."""
+    return private_notes().schedule_notes(items, apply=True, config_path=NOTE_CONFIG)

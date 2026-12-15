@@ -16,7 +16,7 @@ from .backup_tools import (
 )
 from .note_writes import (
     create_note_draft, create_note_drafts, preview_note_draft, preview_note_drafts,
-    preview_note_schedule, schedule_note,
+    preview_note_schedule, preview_note_schedules, schedule_note, schedule_notes,
 )
 from .profile_tools import list_public_profile_items, pull_public_profile, read_public_profile_item
 from .registry import LOCAL_BUILD, LOCAL_READ, LOCAL_WRITE, READ_ONLY, REMOTE_WRITE, mcp

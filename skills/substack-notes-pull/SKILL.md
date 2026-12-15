@@ -43,12 +43,17 @@ not run both paths for the same operation.
   `applied`, `duplicate`, or `uncertain` status. If `incomplete` is true, stop;
   inspect the local and remote Notes before any retry. Never send the whole
   batch again blindly. Do not run multiple batches in parallel.
-- For scheduling, call `preview_note_schedule(note_id=..., at=...)` and show the
-  Note ID, current schedule, proposed time, and time zone. Only after approval
-  of that Note and time, call `schedule_note(note_id=..., at=...)` with the same
-  values. A time without an offset uses the configured time zone. The tool
-  re-reads the Note, preserves its body and attachments, refreshes the local
-  backup and runway, and verifies the new schedule.
+- For one schedule change, call `preview_note_schedule(note_id=..., at=...)` and
+  show the Note ID, current schedule, proposed time, and time zone. For a lineup,
+  call `preview_note_schedules(items=[{"note_id": ..., "at": ...}, ...])` once
+  and show every item's current and proposed schedule. Only after approval of
+  that exact lineup, call `schedule_notes(items=[...])` once with the same items.
+  Batch scheduling accepts 1–100 Notes, reads the remote list once before
+  applying, refreshes and verifies once afterward, then rebuilds the runway.
+  Exact matches are treated as already complete; if a result is uncertain, stop
+  and inspect the returned item statuses before retrying. A time without an
+  offset uses the configured time zone. Scheduling preserves Note bodies and
+  attachments.
 - Only when the user explicitly requests published Note history, call
   `pull_published_notes(profile=...)` and poll `public_pull_status(job_id=...)`
   about every 10 seconds while it reports `running`. Check the final outcome

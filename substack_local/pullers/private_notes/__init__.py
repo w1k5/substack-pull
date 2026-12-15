@@ -316,6 +316,100 @@ def schedule_note(
         preview["runway_file"] = summary["runway_file"]
     return preview
 
+def schedule_notes(
+    items: list[dict[str, str]], *, apply: bool = False,
+    config_path: Path = Path(DEFAULT_CONFIG), directory: str | None = None,
+    timezone_name: str | None = None, timeout: float = 30.0,
+    days: int = 90, minimum_spacing: int = 3,
+) -> dict[str, Any]:
+    """Preview/apply a bounded schedule batch with one read and one verification sync."""
+    if not 1 <= len(items) <= 100:
+        raise PrivateNotesError("Provide 1 to 100 Note schedules per batch.")
+    config_path = Path(config_path).expanduser().resolve()
+    config = load_config(config_path)
+    zone_name = zone_name_from(config, timezone_name)
+    requested = []
+    seen = set()
+    for item in items:
+        note_id = str(item.get("note_id", "")).strip()
+        if not note_id or note_id in seen or not item.get("at"):
+            raise PrivateNotesError("Each item needs a unique note_id and an at time.")
+        seen.add(note_id)
+        requested.append({"note_id": note_id, "at": item["at"],
+                          "time": parse_schedule_at(item["at"], zone_name)})
+    result: dict[str, Any] = {"items": [], "applied": False, "incomplete": False,
+                              "timezone": zone_name}
+    api = PrivateApiClient(reusable_session(config_path, config), timeout=timeout,
+                           request_delay=0.25, attempts=3)
+    remote = paginate_private_notes(api)
+    by_id = {item_id(note): note for note in remote}
+    if not apply:
+        for x in requested:
+            note = by_id.get(x["note_id"])
+            result["items"].append({
+                "note_id": x["note_id"], "found": note is not None,
+                "current_status": ("scheduled" if note.get("trigger_at") else "draft") if note else None,
+                "current_scheduled_at": note.get("trigger_at") if note else None,
+                "new_scheduled_at": api_timestamp(x["time"]),
+            })
+        result["next_step"] = "Approve this exact schedule batch before applying it."
+        return result
+
+    output_dir = output_dir_from(config_path, config, directory)
+    rows = []
+    for x in requested:
+        note = by_id.get(x["note_id"])
+        if note is None:
+            rows.append({"note_id": x["note_id"], "error": "Note not found", "applied": False})
+            result["incomplete"] = True
+            continue
+        expected = api_timestamp(x["time"])
+        current = note.get("trigger_at")
+        row = {"note_id": x["note_id"], "current_status": "scheduled" if current else "draft",
+               "current_scheduled_at": current, "new_scheduled_at": expected,
+               "applied": False, "already_done": current == expected}
+        rows.append(row)
+    result["items"] = rows
+    if not result["incomplete"]:
+        for x, row in zip(requested, rows):
+            if row["already_done"]:
+                row["applied"] = True
+                row["verified_scheduled_at"] = row["new_scheduled_at"]
+                continue
+            note = by_id[x["note_id"]]
+            path = f"/api/v1/feed/comment/{urllib.parse.quote(x['note_id'], safe='')}"
+            try:
+                api.patch_json(path, schedule_payload(note, x["time"]))
+                row["patch_sent"] = True
+            except PrivateNotesError as exc:
+                # Do not blindly retry a possibly accepted PATCH. The single final
+                # refresh below determines whether Substack applied it.
+                row["uncertain"] = True
+                row["error"] = str(exc)
+                result["incomplete"] = True
+    try:
+        summary = PrivateNotesSync(api, output_dir, zone_name=zone_name).sync(
+            days=days, minimum_spacing=minimum_spacing)
+        local = {item_id(n): n for n in load_private_notes(output_dir)}
+        for row in rows:
+            note = local.get(row["note_id"])
+            actual = note.get("trigger_at") if note else None
+            if actual == row["new_scheduled_at"]:
+                row["applied"] = True
+                row["verified_scheduled_at"] = actual
+                row.pop("uncertain", None)
+                row.pop("error", None)
+            elif row.get("patch_sent") or row.get("uncertain"):
+                row["uncertain"] = True
+                row.setdefault("error", "Schedule did not match after refresh; inspect before retrying.")
+                result["incomplete"] = True
+        result["runway_file"] = summary.get("runway_file")
+    except PrivateNotesError as exc:
+        result["incomplete"] = True
+        result["error"] = f"Final refresh failed; inspect schedule status before retrying: {exc}"
+    result["applied"] = all(row.get("applied") for row in rows) and not result["incomplete"]
+    return result
+
 
 from .cli import (add_local_args, add_runway_args, build_parser, command_auth,
                   command_configure, command_create_draft, command_list,
