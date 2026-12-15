@@ -1,6 +1,7 @@
 """Discover and archive publicly visible writing by Substack profile."""
 
 from pathlib import Path
+from datetime import datetime, timezone
 
 
 from ..pullers.post_conversations import read_post_metadata
@@ -44,7 +45,8 @@ def _profile_publications(preload):
                             yield publication
 
 
-def _discover(api, profile, preload, publications):
+def _discover(api, profile, preload, publications, *, max_pages=None, since=None,
+              cursor=None, progress=None):
     for publication in _profile_publications(preload):
         url = _publication_url(publication.get("base_url"))
         if not url and isinstance(publication.get("subdomain"), str):
@@ -52,27 +54,66 @@ def _discover(api, profile, preload, publications):
         if url:
             publications.setdefault(url, "profile_metadata")
 
-    cursor = None
     seen = set()
-    for _ in range(MAX_FEED_PAGES):
+    page_limit = max_pages or MAX_FEED_PAGES
+    since_at = None
+    if since is not None:
+        try:
+            since_at = datetime.fromisoformat(since.replace("Z", "+00:00"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("since must be an ISO-8601 date or timestamp.") from exc
+        if since_at.tzinfo is None:
+            since_at = since_at.replace(tzinfo=timezone.utc)
+        since_at = since_at.astimezone(timezone.utc)
+    pages = 0
+    for _ in range(page_limit):
         path = query_path(f"/api/v1/reader/feed/profile/{profile['id']}",
                           {"types": "post", "cursor": cursor})
         page = api.get_json(path)
         if not isinstance(page, dict) or not isinstance(page.get("items"), list):
             raise PullError("Substack returned an unexpected profile post feed.")
+        pages += 1
         for item in page["items"]:
             post = item.get("post") if isinstance(item, dict) else None
+            if since_at is not None and isinstance(post, dict):
+                date_value = post.get("post_date") or post.get("published_at") or post.get("date")
+                if isinstance(date_value, str):
+                    try:
+                        post_date = datetime.fromisoformat(date_value.replace("Z", "+00:00"))
+                    except ValueError:
+                        post_date = None
+                    if post_date is not None:
+                        if post_date.tzinfo is None:
+                            post_date = post_date.replace(tzinfo=timezone.utc)
+                        if post_date.astimezone(timezone.utc) < since_at:
+                            if progress:
+                                progress(stage="discovering_publications", pages=pages,
+                                         next_cursor=page.get("nextCursor"))
+                            return {
+                                "pages": pages, "stop_reason": "since", "complete": True,
+                                "truncated_by_limit": False, "resume_cursor": None,
+                            }
             if isinstance(post, dict) and _authored(post.get("publishedBylines"), profile["id"]):
                 url = _publication_url(post.get("canonical_url"))
                 if url:
                     publications.setdefault(url, "authored_post")
         cursor = page.get("nextCursor")
         if cursor is None or cursor == "":
-            return
+            if progress:
+                progress(stage="discovering_publications", pages=pages, next_cursor=None)
+            return {
+                "pages": pages, "stop_reason": "feed_exhausted", "complete": True,
+                "truncated_by_limit": False, "resume_cursor": None,
+            }
         if not isinstance(cursor, str) or cursor in seen:
             raise PullError("Substack returned an invalid or repeated profile post cursor.")
         seen.add(cursor)
-    raise PullError("Profile post discovery reached the page limit.")
+        if progress:
+            progress(stage="discovering_publications", pages=pages, next_cursor=cursor)
+    return {
+        "pages": pages, "stop_reason": "max_pages", "complete": False,
+        "truncated_by_limit": True, "resume_cursor": cursor,
+    }
 
 
 def _manifest_path(profile):
@@ -97,16 +138,27 @@ def _publication_posts(url, profile_id):
     return posts, unknown_bylines
 
 
-def pull_public_profile(profile, seed_post_url=None, refresh=False, *, progress):
+def pull_public_profile(
+    profile, seed_post_url=None, refresh=False, *, since=None, max_pages=None,
+    max_items=None, progress,
+):
+    if max_pages is not None and max_pages < 1:
+        raise ValueError("max_pages must be at least 1.")
+    if max_items is not None and max_items < 1:
+        raise ValueError("max_items must be at least 1.")
     api = ApiClient()
     progress(stage="resolving_profile")
     author, preload = resolve_profile_page(api, profile)
     public, _, note_directory = backups._published_note_backup(profile)
     errors = []
     notes = []
+    notes_pull = None
     try:
         progress(stage="pulling_notes")
-        public.SyncEngine(api, note_directory, author).sync(refresh=refresh, progress=progress)
+        notes_pull = public.SyncEngine(api, note_directory, author).sync(
+            refresh=refresh, since=since, max_pages=max_pages, max_items=max_items,
+            progress=progress,
+        )
         notes = [
             {"kind": "note", "id": note["id"], "date": note["date"],
              "url": note["permalink"], "preview": note["preview"]}
@@ -114,7 +166,7 @@ def pull_public_profile(profile, seed_post_url=None, refresh=False, *, progress)
                 note_directory, include_body=False, include_preview=True
             )
         ]
-        notes_status = "checked"
+        notes_status = "partial" if notes_pull.get("truncated_by_limit") else "checked"
     except (OSError, ValueError, public.PullError) as exc:
         notes_status = "incomplete"
         errors.append(f"Notes: {exc}")
@@ -122,8 +174,21 @@ def pull_public_profile(profile, seed_post_url=None, refresh=False, *, progress)
     progress(stage="discovering_publications")
     candidates = {}
     discovery_complete = True
+    discovery = None
     try:
-        _discover(api, author, preload, candidates)
+        previous_manifest = read_json(_manifest_path(profile), {}) or {}
+        previous_discovery = previous_manifest.get("discovery") or {}
+        resume_cursor = None
+        if (since == previous_discovery.get("since")
+                and previous_discovery.get("truncated_by_limit")):
+            resume_cursor = previous_discovery.get("resume_cursor")
+        discovery = _discover(
+            api, author, preload, candidates, max_pages=max_pages,
+            since=since, cursor=resume_cursor, progress=progress,
+        )
+        discovery_complete = discovery["complete"]
+        if not discovery_complete:
+            errors.append("Post discovery reached max_pages; its cursor is checkpointed for the next pull.")
     except PullError as exc:
         discovery_complete = False
         errors.append(f"Post discovery: {exc}")
@@ -147,7 +212,11 @@ def pull_public_profile(profile, seed_post_url=None, refresh=False, *, progress)
         publication = {"url": url, "discovered_from": discovered_from, "status": "incomplete"}
         publications.append(publication)
         try:
-            summary = backups.pull_public_posts(url, refresh)
+            summary = backups.pull_public_posts(
+                url, refresh, since=since, max_pages=max_pages, max_items=max_items,
+                progress=progress,
+            )
+            publication["archive_pull"] = summary.get("public_archive")
             items, unknown_bylines = _publication_posts(url, author["id"])
             posts.update((item["id"], item) for item in items)
             publication.update(post_count=len(items), unverified_bylines=unknown_bylines)
@@ -165,9 +234,12 @@ def pull_public_profile(profile, seed_post_url=None, refresh=False, *, progress)
     result = {
         "profile": author, "publications": publications,
         "notes_status": notes_status, "notes_found": len(notes),
+        "notes_pull": ({key: value for key, value in notes_pull.items()
+                         if key != "fetched_items"} if notes_pull else None),
+        "discovery": {**discovery, "since": since} if discovery else None,
         "posts_status": "checked_discovered_archives" if posts_checked else "discovery_incomplete",
         "posts_found": len(posts) if publications else None, "errors": errors,
-        "incomplete": not posts_checked or bool(errors),
+        "incomplete": not posts_checked or notes_status != "checked" or bool(errors),
     }
     if not publications:
         result["next_step"] = "Retry with seed_post_url set to a Substack app post link or numeric post ID."

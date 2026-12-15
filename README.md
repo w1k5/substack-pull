@@ -409,6 +409,8 @@ pull is separate from the state of the local Notes archive, which
 `published_notes_status` reports. Post and public Note searches can include
 locally preserved copies no longer present remotely.
 
+Public Notes, public archives, and profile pulls accept an inclusive ISO-8601 since date or timestamp, plus max_pages and max_items. A date cutoff does not mark older local copies missing. Capped pulls return page/item counts, stop_reason, and a saved resume cursor. Profile max_pages also bounds post discovery; max_items bounds Notes and each discovered publication archive.
+
 For an author's public writing, start with `pull_public_profile(profile="@handle")`.
 It pulls authored Notes, discovers publications from the profile and public post feed,
 and checks each discovered archive for posts with the author's byline.

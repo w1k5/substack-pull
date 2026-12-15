@@ -140,18 +140,38 @@ def pull_own_posts(refresh_published: bool = False) -> dict:
     return _pull_posts(None, refresh_published)
 
 
-def pull_public_posts(publication_url: str, refresh_published: bool = False, *, progress=None) -> dict:
-    return _pull_posts(normalize_publication_url(publication_url), refresh_published, progress=progress)
+def pull_public_posts(
+    publication_url: str,
+    refresh_published: bool = False,
+    *,
+    since: str | None = None,
+    max_pages: int | None = None,
+    max_items: int | None = None,
+    progress=None,
+) -> dict:
+    return _pull_posts(
+        normalize_publication_url(publication_url), refresh_published,
+        since=since, max_pages=max_pages, max_items=max_items, progress=progress,
+    )
 
 
-def _pull_posts(publication_url: str | None, refresh_published: bool, *, progress=None) -> dict:
+def _pull_posts(
+    publication_url: str | None,
+    refresh_published: bool,
+    *,
+    since: str | None = None,
+    max_pages: int | None = None,
+    max_items: int | None = None,
+    progress=None,
+) -> dict:
     post, config, directory = _post_backup(publication_url)
     token = None if publication_url else post.KeychainStore().get(post.host_for(config["publication"]))
     api = post.ApiClient(config["publication"], token)
     if progress:
         progress(stage="fetching_index")
     summary = post.SyncEngine(api, directory, public_only=publication_url is not None).sync(
-        refresh_published=refresh_published, progress=progress,
+        refresh_published=refresh_published, since=since, max_pages=max_pages,
+        max_items=max_items, progress=progress,
     )
     if summary.get("errors"):
         summary["incomplete"] = True
@@ -320,13 +340,24 @@ def note_schedule_runway(days: int = 90, minimum_spacing: int = 3) -> dict:
     }
 
 
-def pull_published_notes(profile: str, refresh: bool = False, *, progress=None) -> dict:
+def pull_published_notes(
+    profile: str,
+    refresh: bool = False,
+    *,
+    since: str | None = None,
+    max_pages: int | None = None,
+    max_items: int | None = None,
+    progress=None,
+) -> dict:
     public, config, directory = _published_note_backup(profile)
     api = public.ApiClient()
     if progress:
         progress(stage="resolving_profile")
     resolved = public.resolve_profile(api, config["profile"])
-    return public.SyncEngine(api, directory, resolved).sync(refresh=refresh, progress=progress)
+    return public.SyncEngine(api, directory, resolved).sync(
+        refresh=refresh, since=since, max_pages=max_pages, max_items=max_items,
+        progress=progress,
+    )
 
 
 def published_notes_status(profile: str) -> dict:

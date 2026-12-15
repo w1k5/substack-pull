@@ -29,12 +29,21 @@ def pull_own_posts(refresh_published: bool = False) -> dict:
 
 
 @mcp.tool(annotations=LOCAL_WRITE)
-def pull_public_posts(publication_url: str, refresh_published: bool = False) -> dict:
-    """Start an anonymous public *.substack.com backup. Poll public_pull_status with the returned job_id before relying on the backup."""
+def pull_public_posts(
+    publication_url: str,
+    refresh_published: bool = False,
+    since: str | None = None,
+    max_pages: int | None = None,
+    max_items: int | None = None,
+) -> dict:
+    """Start an anonymous public archive backup. since is an inclusive ISO-8601 cutoff; max_pages and max_items bound each run. Capped crawls checkpoint and resume on the next pull. Poll public_pull_status before relying on the backup."""
     target = workflows.normalize_publication_url(publication_url)
     return public_pull_jobs.start(
         "public_posts", target, refresh_published,
-        lambda progress: workflows.pull_public_posts(target, refresh_published, progress=progress),
+        lambda progress: workflows.pull_public_posts(
+            target, refresh_published, since=since, max_pages=max_pages,
+            max_items=max_items, progress=progress,
+        ),
     )
 
 
@@ -126,12 +135,21 @@ def note_schedule_runway(days: int = 90, minimum_spacing: int = 3) -> dict:
 
 
 @mcp.tool(annotations=LOCAL_WRITE)
-def pull_published_notes(profile: str, refresh: bool = False) -> dict:
-    """When asked for published Note history, start an anonymous backup of authored Notes. Poll public_pull_status with the returned job_id before relying on the backup."""
+def pull_published_notes(
+    profile: str,
+    refresh: bool = False,
+    since: str | None = None,
+    max_pages: int | None = None,
+    max_items: int | None = None,
+) -> dict:
+    """Start an anonymous authored-Notes backup. since is an inclusive ISO-8601 cutoff; max_pages and max_items bound each run. Capped crawls save a checkpoint and resume on the next pull. Poll public_pull_status before relying on the backup."""
     target = workflows.normalize_note_profile(profile)
     return public_pull_jobs.start(
         "published_notes", target, refresh,
-        lambda progress: workflows.pull_published_notes(target, refresh, progress=progress),
+        lambda progress: workflows.pull_published_notes(
+            target, refresh, since=since, max_pages=max_pages, max_items=max_items,
+            progress=progress,
+        ),
     )
 
 

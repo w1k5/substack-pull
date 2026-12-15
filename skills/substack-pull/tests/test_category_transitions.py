@@ -170,7 +170,13 @@ class CategoryTransitionTests(unittest.TestCase):
             )
             from substack_local.pullers.posts import sync as post_sync
             original_public_paginator = post_sync.paginate_public_posts
-            post_sync.paginate_public_posts = lambda api, limit: [api._list_item()]
+            post_sync.paginate_public_posts = lambda api, **kwargs: (
+                [api._list_item()], {
+                    "pages": 1, "items": 1, "stop_reason": "feed_exhausted",
+                    "complete": True, "truncated_by_limit": False,
+                    "exhausted_feed": True, "resume_cursor": None,
+                },
+            )
             try:
                 summary = engine.sync()
             finally:

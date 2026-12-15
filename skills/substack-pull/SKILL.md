@@ -43,7 +43,7 @@ workflow below. Do not run both paths for the same pull.
   the same URL to `find_post_copies` or `read_post_copy`. This MCP path
   accepts `*.substack.com` URLs and keeps each publication in a separate
   ignored directory. Use the CLI for a custom public domain or a caller-chosen
-  directory. Never send the saved session in public mode.
+  directory. For large archives, pass since (inclusive ISO-8601 date/time), max_pages, or max_items; capped pulls checkpoint and resume later. Inspect page/item counts, stop_reason, and resume_cursor. Never send the saved session in public mode.
 - Current performance comparison: call `post_performance(post_id=...)` for the
   relevant posts. It uses the shared analytics cache. Refresh the entire local
   published backup with `pull_own_posts(refresh_published=true)` only when the

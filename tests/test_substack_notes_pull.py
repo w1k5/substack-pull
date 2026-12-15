@@ -357,6 +357,51 @@ class SyncTests(unittest.TestCase):
                 any("cursor=page-two" in request for request in fixture.state.requests)
             )
 
+    def test_page_cap_reports_resume_cursor_and_resumes_without_skipping(self):
+        with ServerFixture() as fixture, tempfile.TemporaryDirectory() as temp:
+            engine = self.engine(fixture, temp)
+            first = engine.sync(max_pages=1)
+
+            self.assertFalse(first["complete"])
+            self.assertTrue(first["truncated_by_limit"])
+            self.assertEqual(first["stop_reason"], "max_pages")
+            self.assertEqual(first["resume_cursor"], "page-two")
+
+            fixture.state.requests.clear()
+            resumed = engine.sync()
+
+            self.assertTrue(resumed["resumed"])
+            self.assertTrue(resumed["complete"])
+            self.assertEqual(resumed["created"], 2)
+            self.assertTrue(any("cursor=page-two" in request for request in fixture.state.requests))
+
+    def test_item_cap_checkpoints_the_remainder_of_the_current_page(self):
+        with ServerFixture() as fixture, tempfile.TemporaryDirectory() as temp:
+            engine = self.engine(fixture, temp)
+            first = engine.sync(max_items=1)
+
+            self.assertFalse(first["complete"])
+            self.assertEqual(first["authored_notes_seen"], 1)
+            state = json.loads((Path(temp) / ".sync" / "state.json").read_text())
+            self.assertEqual(state["crawl"]["pending_index"], 1)
+
+            resumed = engine.sync()
+
+            self.assertTrue(resumed["resumed"])
+            self.assertTrue(resumed["complete"])
+            self.assertEqual(resumed["created"], 2)
+            self.assertTrue((Path(temp) / "notes" / "10.json").is_file())
+
+    def test_since_cutoff_is_inclusive_and_stops_before_older_note(self):
+        with ServerFixture() as fixture, tempfile.TemporaryDirectory() as temp:
+            summary = self.engine(fixture, temp).sync(since="2026-10-02")
+
+            self.assertTrue(summary["complete"])
+            self.assertFalse(summary["truncated_by_limit"])
+            self.assertEqual(summary["stop_reason"], "since")
+            self.assertEqual(summary["created"], 2)
+            self.assertFalse((Path(temp) / "notes" / "10.json").exists())
+
     def test_local_list_can_rank_by_reactions_and_search_body(self):
         with ServerFixture() as fixture, tempfile.TemporaryDirectory() as temp:
             self.engine(fixture, temp).sync()

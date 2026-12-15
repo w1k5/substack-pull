@@ -59,6 +59,7 @@ not run both paths for the same operation.
   Follow `next_offset` for more results; use `include_missing=true` only to
   inspect copies preserved after a remote Note disappeared. Each profile gets
   a separate ignored directory. Use the CLI for a caller-chosen history directory.
+  For large histories, pass since (inclusive ISO-8601 date/time), max_pages, or max_items. Capped pulls save a checkpoint; later pulls resume it. Check stop_reason, counts, truncated_by_limit, and resume_cursor before using the archive.
 
 The MCP uses the same saved session as `substack-pull`. Never treat a local pull
 as approval to create or schedule a Note. If an expected MCP tool is missing,

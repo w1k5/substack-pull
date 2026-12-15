@@ -211,7 +211,15 @@ class SyncEngine:
         )
         del state["categories"][category][post_id]
 
-    def sync(self, *, refresh_published: bool = False, progress: Callable[..., None] | None = None) -> dict[str, Any]:
+    def sync(
+        self,
+        *,
+        refresh_published: bool = False,
+        since: str | None = None,
+        max_pages: int | None = None,
+        max_items: int | None = None,
+        progress: Callable[..., None] | None = None,
+    ) -> dict[str, Any]:
         state = self._load_state()
         synced_at = self.now()
         summary: dict[str, Any] = {
@@ -225,10 +233,31 @@ class SyncEngine:
 
         # Fetch every index before changing the manifest. A list failure should
         # not make untouched remote items appear missing.
+        public_archive = None
         if self.public_only:
-            indexes = {
-                "published": paginate_public_posts(self.api, limit=self.page_limit)
-            }
+            checkpoint = state.get("public_crawl") or {}
+            if checkpoint and checkpoint.get("since") != since:
+                state.pop("public_crawl", None)
+                checkpoint = {}
+            items, public_archive = paginate_public_posts(
+                self.api, limit=self.page_limit, since=since,
+                max_pages=max_pages, max_items=max_items,
+                cursor=checkpoint.get("next_cursor"), return_metadata=True,
+                progress=progress,
+            )
+            indexes = {"published": items}
+            summary["public_archive"] = public_archive
+            previous_seen = set(checkpoint.get("seen_ids", []))
+            current_seen = {item_id(item) for item in items}
+            all_public_seen = previous_seen | current_seen
+            if public_archive["truncated_by_limit"]:
+                state["public_crawl"] = {
+                    "since": since,
+                    "next_cursor": public_archive["resume_cursor"],
+                    "seen_ids": sorted(all_public_seen),
+                }
+            else:
+                state.pop("public_crawl", None)
         else:
             indexes: dict[str, list[dict[str, Any]]] = {}
             for category, (path, order_by) in CATEGORY_ENDPOINTS.items():
@@ -328,8 +357,15 @@ class SyncEngine:
 
             missing = 0
             archived = 0
+            archive_seen = all_public_seen if self.public_only else seen
+            should_reconcile_missing = not (
+                self.public_only and (
+                    public_archive["truncated_by_limit"]
+                    or public_archive["stop_reason"] == "since"
+                )
+            )
             for post_id, entry in list(category_state.items()):
-                if post_id not in seen:
+                if should_reconcile_missing and post_id not in archive_seen:
                     if post_id in remote_locations:
                         # The destination category will remove this copy after a
                         # successful fetch. Preserve it if that fetch fails.
@@ -373,4 +409,9 @@ class SyncEngine:
             progress(stage="saving_archive")
         state["last_sync_at"] = synced_at
         atomic_write_json(self.state_path, state)
+        if self.public_only:
+            summary["complete"] = public_archive["complete"] and not summary["errors"]
+        if self.public_only and public_archive["truncated_by_limit"]:
+            summary["incomplete"] = True
+            summary["resume_cursor"] = public_archive["resume_cursor"]
         return summary

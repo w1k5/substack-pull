@@ -318,6 +318,45 @@ class SyncTests(unittest.TestCase):
                 any("/posts/by-id/" in request for request in fixture.state.requests)
             )
 
+    def test_public_archive_page_cap_checkpoints_then_resumes(self):
+        with ServerFixture() as fixture, tempfile.TemporaryDirectory() as temp:
+            engine = SyncEngine(
+                ApiClient(fixture.url, request_delay=0), Path(temp),
+                page_limit=2, public_only=True,
+                now=lambda: "2026-08-29T12:00:00Z",
+            )
+            first = engine.sync(max_pages=1)
+
+            self.assertTrue(first["incomplete"])
+            self.assertEqual(first["public_archive"]["pages"], 1)
+            self.assertEqual(first["public_archive"]["stop_reason"], "max_pages")
+            self.assertEqual(first["resume_cursor"], "start:2")
+
+            fixture.state.requests.clear()
+            resumed = engine.sync()
+
+            self.assertFalse(resumed.get("incomplete", False))
+            self.assertEqual(resumed["categories"]["published"]["fetched"], 1)
+            self.assertTrue(any("cursor=start%3A2" in request for request in fixture.state.requests))
+
+    def test_public_archive_item_cap_sets_page_limit_and_resumes(self):
+        with ServerFixture() as fixture, tempfile.TemporaryDirectory() as temp:
+            engine = SyncEngine(
+                ApiClient(fixture.url, request_delay=0), Path(temp),
+                page_limit=2, public_only=True,
+                now=lambda: "2026-08-29T12:00:00Z",
+            )
+            first = engine.sync(max_items=1)
+
+            self.assertTrue(first["incomplete"])
+            self.assertEqual(first["public_archive"]["items"], 1)
+            self.assertEqual(first["resume_cursor"], "start:1")
+
+            resumed = engine.sync()
+
+            self.assertTrue(resumed["complete"])
+            self.assertEqual(resumed["categories"]["published"]["fetched"], 2)
+
     def test_first_sync_paginates_and_writes_all_categories(self):
         with ServerFixture() as fixture, tempfile.TemporaryDirectory() as temp:
             summary = self.make_engine(fixture, temp).sync()

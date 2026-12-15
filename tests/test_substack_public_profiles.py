@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from substack_local.workflows import public_profiles as profiles
 
@@ -31,6 +31,10 @@ class PublicProfileTests(unittest.TestCase):
              "permalink": f"https://substack.com/@jakobschuetz/note/c-{index}", "preview": "Note"}
             for index in range(10, 13)
         ]
+        public.SyncEngine.return_value.sync.return_value = {
+            "complete": True, "truncated_by_limit": False,
+            "stop_reason": "feed_exhausted", "pages": 1, "fetched_items": [],
+        }
         notes.return_value = public, {}, self.directory
         self.pull_posts = self.enterContext(patch.object(profiles.backups, "pull_public_posts"))
         self.pull_posts.return_value = {"errors": []}
@@ -47,7 +51,10 @@ class PublicProfileTests(unittest.TestCase):
     def test_handle_discovers_publication_and_filters_shared_archive(self):
         self.api.get_json.return_value = {"items": [{"post": self.posts[0]}]}
         result = profiles.pull_public_profile("@jakobschuetz", progress=Mock())
-        self.pull_posts.assert_called_once_with(self.publication, False)
+        self.pull_posts.assert_called_once_with(
+            self.publication, False, since=None, max_pages=None, max_items=None,
+            progress=ANY,
+        )
         self.assertEqual((result["notes_found"], result["posts_found"]), (3, 4))
         self.assertFalse(result["incomplete"])
         page = profiles.list_public_profile_items("https://substack.com/@jakobschuetz", "post", 2)
@@ -76,3 +83,37 @@ class PublicProfileTests(unittest.TestCase):
         )
         self.assertEqual((result["notes_found"], result["posts_found"]), (3, 4))
         self.assertEqual(result["publications"][0]["discovered_from"], "seed_post")
+
+    def test_pull_bounds_are_forwarded_to_notes_and_public_archive(self):
+        self.api.get_json.return_value = {"items": [{"post": self.posts[0]}]}
+        profiles.pull_public_profile(
+            "@jakobschuetz", since="2026-01-01", max_pages=2, max_items=50,
+            progress=Mock(),
+        )
+
+        public, _, _ = profiles.backups._published_note_backup.return_value
+        public.SyncEngine.return_value.sync.assert_called_once()
+        self.assertEqual(
+            public.SyncEngine.return_value.sync.call_args.kwargs["since"], "2026-01-01"
+        )
+        self.pull_posts.assert_called_once_with(
+            self.publication, False, since="2026-01-01", max_pages=2,
+            max_items=50, progress=ANY,
+        )
+
+    def test_profile_discovery_cursor_resumes_after_page_cap(self):
+        self.api.get_json.return_value = {
+            "items": [{"post": self.posts[0]}], "nextCursor": "feed-page-two",
+        }
+        first = profiles.pull_public_profile(
+            "@jakobschuetz", max_pages=1, progress=Mock()
+        )
+        self.assertTrue(first["incomplete"])
+        self.assertEqual(first["discovery"]["resume_cursor"], "feed-page-two")
+
+        self.api.get_json.return_value = {"items": [], "nextCursor": None}
+        second = profiles.pull_public_profile("@jakobschuetz", progress=Mock())
+
+        self.assertTrue(second["discovery"]["complete"])
+        self.assertTrue(any("cursor=feed-page-two" in call.args[0]
+                            for call in self.api.get_json.call_args_list))

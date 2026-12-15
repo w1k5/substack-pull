@@ -335,6 +335,114 @@ def iter_public_archive_pages(
             return
 
 
-def paginate_public_posts(api: ApiClient, *, limit: int = 50) -> list[dict[str, Any]]:
-    """List only posts exposed by a publication's anonymous public archive."""
-    return [post for page in iter_public_archive_pages(api, limit=limit) for post in page]
+def paginate_public_posts(
+    api: ApiClient,
+    *,
+    limit: int = 50,
+    since: str | None = None,
+    max_pages: int | None = None,
+    max_items: int | None = None,
+    cursor: str | None = None,
+    return_metadata: bool = False,
+    progress=None,
+):
+    """List public archive posts, optionally stopping at an explicit bound."""
+    from datetime import datetime, timezone
+
+    if max_pages is not None and max_pages < 1:
+        raise ValueError("max_pages must be at least 1.")
+    if max_items is not None and max_items < 1:
+        raise ValueError("max_items must be at least 1.")
+    cutoff = None
+    if since is not None:
+        try:
+            cutoff = datetime.fromisoformat(since.replace("Z", "+00:00"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("since must be an ISO-8601 date or timestamp.") from exc
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.replace(tzinfo=timezone.utc)
+        cutoff = cutoff.astimezone(timezone.utc)
+
+    params: dict[str, Any] = {"sort": "new", "search": "", "limit": min(limit, 25)}
+    if cursor:
+        params["cursor"] = cursor
+    seen_cursors: set[str] = set()
+    posts: list[dict[str, Any]] = []
+    pages = 0
+    stop_reason = "feed_exhausted"
+    exhausted = False
+    next_cursor = cursor
+    while True:
+        if max_pages is not None and pages >= max_pages:
+            stop_reason = "max_pages"
+            break
+        page_limit = min(limit, 25)
+        if max_items is not None:
+            page_limit = min(page_limit, max_items - len(posts))
+            if page_limit <= 0:
+                stop_reason = "max_items"
+                break
+        params["limit"] = page_limit
+        payload = api.get_json(query_path("/api/v1/archive", params))
+        if not isinstance(payload, dict):
+            raise PullError("Unexpected response shape from /api/v1/archive.")
+        page_posts = payload.get("posts")
+        if not isinstance(page_posts, list) or any(not isinstance(item, dict) for item in page_posts):
+            raise PullError("Unexpected posts list from /api/v1/archive.")
+        pages += 1
+        cursor_value = payload.get("nextCursor")
+        if cursor_value is not None and (
+            not isinstance(cursor_value, str) or not cursor_value
+            or not page_posts or cursor_value in seen_cursors
+        ):
+            raise PullError("Unexpected pagination cursor from /api/v1/archive.")
+        if cursor_value is not None:
+            seen_cursors.add(cursor_value)
+        next_cursor = cursor_value
+
+        reached_cutoff = False
+        for post in page_posts:
+            if cutoff is not None:
+                date_value = post.get("post_date") or post.get("published_at") or post.get("date")
+                if isinstance(date_value, str):
+                    try:
+                        post_date = datetime.fromisoformat(date_value.replace("Z", "+00:00"))
+                    except ValueError:
+                        post_date = None
+                    if post_date is not None:
+                        if post_date.tzinfo is None:
+                            post_date = post_date.replace(tzinfo=timezone.utc)
+                        if post_date.astimezone(timezone.utc) < cutoff:
+                            stop_reason = "since"
+                            reached_cutoff = True
+                            break
+            posts.append(post)
+            if max_items is not None and len(posts) >= max_items:
+                stop_reason = "max_items"
+                break
+        if progress:
+            progress(stage="fetching_public_archive", pages=pages, items=len(posts),
+                     next_cursor=cursor_value)
+        if reached_cutoff:
+            break
+        if stop_reason == "max_items":
+            if cursor_value is None:
+                exhausted = True
+                stop_reason = "feed_exhausted"
+            break
+        if cursor_value is None:
+            exhausted = True
+            stop_reason = "feed_exhausted"
+            break
+        params["cursor"] = cursor_value
+
+    metadata = {
+        "pages": pages,
+        "items": len(posts),
+        "stop_reason": stop_reason,
+        "complete": stop_reason in {"feed_exhausted", "since"},
+        "truncated_by_limit": stop_reason in {"max_pages", "max_items"},
+        "exhausted_feed": exhausted,
+        "resume_cursor": next_cursor if stop_reason in {"max_pages", "max_items"} else None,
+    }
+    return (posts, metadata) if return_metadata else posts

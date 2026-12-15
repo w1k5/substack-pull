@@ -1,6 +1,7 @@
 """Incremental published Note backup with restartable full scans."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 import urllib.parse
@@ -93,11 +94,40 @@ class SyncEngine:
             raise PullError("Substack returned an unexpected Notes cursor.")
         return items, next_cursor or None
 
-    def sync(self, *, refresh: bool = False, progress: Callable[..., None] | None = None) -> dict[str, Any]:
+    @staticmethod
+    def _since_timestamp(value: str | None) -> datetime | None:
+        if value is None:
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("since must be an ISO-8601 date or timestamp.") from exc
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+
+    def sync(
+        self,
+        *,
+        refresh: bool = False,
+        since: str | None = None,
+        max_pages: int | None = None,
+        max_items: int | None = None,
+        progress: Callable[..., None] | None = None,
+    ) -> dict[str, Any]:
+        since_at = self._since_timestamp(since)
+        if max_pages is not None and max_pages < 1:
+            raise ValueError("max_pages must be at least 1.")
+        if max_items is not None and max_items < 1:
+            raise ValueError("max_items must be at least 1.")
         state = self._load_state()
         entries: dict[str, dict[str, Any]] = state["notes"]
         checkpoint = state.get("crawl")
         resumed = isinstance(checkpoint, dict)
+        if resumed and checkpoint.get("since") != since:
+            state.pop("crawl", None)
+            checkpoint = None
+            resumed = False
 
         if resumed:
             mode = str(checkpoint.get("mode") or "initial")
@@ -117,7 +147,7 @@ class SyncEngine:
                 atomic_write_json(self.state_path, state)
 
         synced_at = self.now()
-        known_streak = 0
+        known_streak = int(checkpoint.get("known_streak", 0)) if resumed else 0
         page_count = 0
         feed_items = 0
         authored = 0
@@ -128,21 +158,45 @@ class SyncEngine:
         fetched_items: list[dict[str, Any]] = []
         seen_cursors: set[str] = set()
         exhausted = False
+        stop_reason = "feed_exhausted"
+        pending_items = checkpoint.get("pending_items", []) if resumed else []
+        pending_index = int(checkpoint.get("pending_index", 0)) if resumed else 0
+        pending_cursor = cursor
 
         while True:
-            if cursor is not None:
-                if cursor in seen_cursors:
-                    raise PullError("Substack repeated a Notes cursor; stopping safely.")
-                seen_cursors.add(cursor)
-            items, next_cursor = self._page(cursor)
-            page_count += 1
-            feed_items += len(items)
+            if pending_items:
+                items = pending_items
+                next_cursor = pending_cursor
+                start_index = pending_index
+                pending_items = []
+                pending_index = 0
+            else:
+                if max_pages is not None and page_count >= max_pages:
+                    stop_reason = "max_pages"
+                    break
+                if cursor is not None:
+                    if cursor in seen_cursors:
+                        raise PullError("Substack repeated a Notes cursor; stopping safely.")
+                    seen_cursors.add(cursor)
+                items, next_cursor = self._page(cursor)
+                page_count += 1
+                feed_items += len(items)
+                start_index = 0
 
-            for item in items:
+            stopped_on_since = False
+            stopped_on_item_limit = False
+            for item_index in range(start_index, len(items)):
+                item = items[item_index]
                 note = authored_note(item, str(self.profile["id"]))
                 if note is None:
                     ignored += 1
                     continue
+                if since_at is not None and note.get("date"):
+                    note_date = self._since_timestamp(str(note["date"]))
+                    if note_date is not None and note_date < since_at:
+                        stop_reason = "since"
+                        stopped_on_since = True
+                        break
                 note_id = str(note["id"])
                 if note_id in seen:
                     continue
@@ -220,25 +274,61 @@ class SyncEngine:
                     known_streak += 1
                 elif mode == "incremental":
                     known_streak = 0
+                if max_items is not None and authored >= max_items:
+                    stop_reason = "max_items"
+                    stopped_on_item_limit = True
+                    break
 
             cursor = next_cursor
             if mode != "incremental":
                 state["crawl"] = {
                     **state["crawl"],
+                    "since": since,
                     "next_cursor": cursor,
                     "seen_ids": sorted(seen),
                     "checkpoint_at": synced_at,
                 }
             atomic_write_json(self.state_path, state)
             if progress:
-                progress(stage="processing_notes", pages=page_count, authored_notes_seen=authored,
-                         created=created, updated=updated)
+                progress(stage="processing_notes", pages=page_count, feed_items=feed_items,
+                         authored_notes_seen=authored, created=created, updated=updated,
+                         next_cursor=cursor)
+
+            if stopped_on_since:
+                break
+
+            if stopped_on_item_limit:
+                if item_index + 1 < len(items):
+                    pending_items = items
+                    pending_index = item_index + 1
+                    pending_cursor = next_cursor
+                break
 
             if cursor is None:
                 exhausted = True
+                stop_reason = "feed_exhausted"
                 break
             if mode == "incremental" and known_streak >= self.overlap:
+                stop_reason = "overlap_reached"
                 break
+            if max_pages is not None and page_count >= max_pages:
+                stop_reason = "max_pages"
+                break
+
+            if mode != "incremental" or max_pages is not None or max_items is not None:
+                state["crawl"] = {
+                    "mode": mode,
+                    "started_at": (checkpoint or {}).get("started_at", synced_at),
+                    "since": since,
+                    "next_cursor": cursor,
+                    "seen_ids": sorted(seen),
+                    "known_streak": known_streak,
+                }
+                if pending_items:
+                    state["crawl"].update(
+                        pending_items=pending_items, pending_index=pending_index
+                    )
+                atomic_write_json(self.state_path, state)
 
         missing = 0
         if mode != "incremental" and exhausted:
@@ -249,6 +339,23 @@ class SyncEngine:
                     missing += 1
             state.pop("crawl", None)
 
+        if stop_reason in {"max_pages", "max_items"}:
+            state["crawl"] = {
+                "mode": mode,
+                "started_at": (checkpoint or {}).get("started_at", synced_at),
+                "since": since,
+                "next_cursor": pending_cursor if pending_items else cursor,
+                "seen_ids": sorted(seen),
+                "known_streak": known_streak,
+            }
+            if pending_items:
+                state["crawl"].update(
+                    pending_items=pending_items, pending_index=pending_index
+                )
+        elif stop_reason in {"since", "feed_exhausted"}:
+            state.pop("crawl", None)
+        elif mode == "incremental":
+            state.pop("crawl", None)
         state["last_sync_at"] = synced_at
         atomic_write_json(self.state_path, state)
         return {
@@ -256,8 +363,14 @@ class SyncEngine:
             "directory": str(self.output_dir.resolve()),
             "mode": mode,
             "resumed": resumed,
-            "complete": mode == "incremental" or exhausted,
+            "complete": (
+                stop_reason not in {"max_pages", "max_items"}
+                and (mode == "incremental" or exhausted or stop_reason == "since")
+            ),
             "exhausted_feed": exhausted,
+            "stop_reason": stop_reason,
+            "truncated_by_limit": stop_reason in {"max_pages", "max_items"},
+            "resume_cursor": pending_cursor if pending_items else cursor,
             "pages": page_count,
             "feed_items": feed_items,
             "authored_notes_seen": authored,
